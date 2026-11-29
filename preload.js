@@ -346,11 +346,17 @@ function performNativeClick(action) {
 }
 
 // 每次点击启动一次小 exe：启动快（约 100~300ms），失败时由调用方回退到 PowerShell。
-function clickViaExe(action) {
+// 传入 x/y 时由 exe 内部先 SetCursorPos 再点击，页面不再需要移动后等待。
+function clickViaExe(action, x, y) {
   return new Promise((resolve) => {
     if (!HAS_SPAWN || !EXE_PATH) {
       resolve(false);
       return;
+    }
+
+    const args = [action];
+    if (isFinite(x) && isFinite(y)) {
+      args.push(String(Math.round(x)), String(Math.round(y)));
     }
 
     let settled = false;
@@ -365,7 +371,7 @@ function clickViaExe(action) {
     };
 
     try {
-      proc = spawn(EXE_PATH, [action], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+      proc = spawn(EXE_PATH, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     } catch (err) {
       finish(false);
       return;
@@ -415,6 +421,23 @@ function clickAtCursor(action) {
   return run;
 }
 
+// 由 exe 在内部完成「移动到 x/y + 点击」；exe 不可用时返回 false，
+// 由页面先移动指针再调用 clickAtCursor 回退，避免点击落点错误。
+function clickAtPoint(action, x, y) {
+  if (disposed || !IS_WINDOWS) return Promise.resolve(false);
+  if (action !== 'left' && action !== 'right' && action !== 'double') {
+    return Promise.resolve(false);
+  }
+  if (!hasExe()) return Promise.resolve(false);
+
+  const run = queue.then(() => clickViaExe(action, x, y));
+  queue = run.then(
+    () => { /* ignore */ },
+    () => { /* ignore */ }
+  );
+  return run;
+}
+
 function nativeClickStatus() {
   return {
     platform: process.platform,
@@ -454,6 +477,7 @@ function shutdown(graceful) {
 }
 
 const servicesApi = {
+  clickAtPoint: clickAtPoint,
   clickAtCursor: clickAtCursor,
   nativeClickStatus: nativeClickStatus,
   resetNativeClick: resetNativeClick

@@ -320,7 +320,7 @@
     <div class="setting-row">
       <div>
         <div class="setting-title">原生点击状态</div>
-        <div class="setting-desc">默认使用快速原生点击器（约 0.2 秒完成）；点击器缺失时自动回退到 PowerShell 辅助。</div>
+        <div class="setting-desc">默认使用快速原生点击器（内部完成移动与点击，约 0.1 秒）；点击器缺失时自动回退到 PowerShell 辅助。</div>
       </div>
       <span class="native-status" id="nativeStatus">检测中…</span>
       <button type="button" class="btn small" id="nativeRetryBtn">重新检测</button>
@@ -350,7 +350,7 @@
     <p>· 添加点位后，在 uTools「全局快捷键」设置中为「点击点位：名称」绑定快捷键。</p>
     <p>· 重命名会改变指令名，已绑定的快捷键可能失效，需要重新设置。</p>
     <p>· 快捷键触发时不显示主界面，直接点击目标位置；测试点击会隐藏主界面后执行。</p>
-    <p>· 默认使用 Windows 原生快速点击器（约 0.2 秒）；可在上方设置「快捷键触发后延时」（0–2000ms）。</p>
+    <p>· 默认使用 Windows 原生快速点击器（移动与点击一次完成，约 0.1 秒）；可在上方设置「快捷键触发后延时」（0–2000ms）。</p>
   </section>
 </div>
 <div class="toast" id="toast"></div>
@@ -906,19 +906,30 @@
     var hasMove = typeof utools.simulateMouseMove === 'function';
 
     try {
-      // 指针始终先按物理像素移动到目标，等系统真正应用坐标后再点击
-      if (hasMove) {
-        utools.simulateMouseMove(physical.x, physical.y);
-        await delay(150);
-      }
-
       var clicked = false;
+
+      // 首选：由 exe 在内部完成「移动到目标 + 点击」，无需页面等待坐标生效
       try {
-        if (window.services && typeof window.services.clickAtCursor === 'function') {
-          clicked = (await window.services.clickAtCursor(action)) === true;
+        if (window.services && typeof window.services.clickAtPoint === 'function') {
+          clicked = (await window.services.clickAtPoint(action, physical.x, physical.y)) === true;
         }
       } catch (err) {
         clicked = false;
+      }
+
+      if (!clicked) {
+        // 回退：页面先移动指针并等待系统应用坐标，再让原生通道在当前位置点击
+        if (hasMove) {
+          utools.simulateMouseMove(physical.x, physical.y);
+          await delay(150);
+        }
+        try {
+          if (window.services && typeof window.services.clickAtCursor === 'function') {
+            clicked = (await window.services.clickAtCursor(action)) === true;
+          }
+        } catch (err) {
+          clicked = false;
+        }
       }
       refreshNativeStatus();
 
