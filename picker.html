@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TapKey 取点</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    cursor: crosshair;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #shot {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    object-fit: fill;
+    pointer-events: none;
+    -webkit-user-drag: none;
+  }
+  .line {
+    position: fixed;
+    z-index: 2;
+    background: rgba(78, 161, 255, 0.95);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+    pointer-events: none;
+    opacity: 0;
+  }
+  #line-h { left: 0; right: 0; height: 1px; }
+  #line-v { top: 0; bottom: 0; width: 1px; }
+  body.ready .line { opacity: 1; }
+
+  #coord {
+    position: fixed;
+    z-index: 3;
+    left: 0;
+    top: 0;
+    padding: 3px 8px;
+    border: 1px solid rgba(78, 161, 255, 0.6);
+    border-radius: 5px;
+    background: rgba(10, 14, 20, 0.86);
+    color: #dbe9ff;
+    font: 12px/1.4 Consolas, "Courier New", monospace;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+  }
+  body.ready #coord { opacity: 1; }
+
+  #hint {
+    position: fixed;
+    z-index: 3;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 7px 14px;
+    border: 1px solid rgba(78, 161, 255, 0.45);
+    border-radius: 999px;
+    background: rgba(10, 14, 20, 0.82);
+    color: #dbe9ff;
+    font: 12px/1.4 "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<img id="shot" alt="">
+<div class="line" id="line-h"></div>
+<div class="line" id="line-v"></div>
+<div id="coord">0, 0</div>
+<div id="hint">左键取点 · Esc / 右键取消</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var shot = document.getElementById('shot');
+  var lineH = document.getElementById('line-h');
+  var lineV = document.getElementById('line-v');
+  var coordEl = document.getElementById('coord');
+  var hintEl = document.getElementById('hint');
+
+  var bounds = { x: 0, y: 0, width: 0, height: 0 };
+  var editPointId = null;
+  var ready = false;
+  var done = false;
+
+  function applyInit(data) {
+    if (!data || ready) return;
+    ready = true;
+    if (data.bounds) bounds = data.bounds;
+    editPointId = data.editPointId || null;
+    if (data.image) shot.src = data.image;
+    if (editPointId) hintEl.textContent = '重新取点 · 左键确定 · Esc / 右键取消';
+    document.body.classList.add('ready');
+    moveLines(window.innerWidth / 2, window.innerHeight / 2);
+  }
+
+  window.addEventListener('tapkey-picker-init', function (event) {
+    applyInit(event.detail);
+  });
+  if (window.__TAPKEY_PICK_INIT__) applyInit(window.__TAPKEY_PICK_INIT__);
+
+  function moveLines(clientX, clientY) {
+    lineH.style.top = clientY + 'px';
+    lineV.style.left = clientX + 'px';
+
+    var absoluteX = Math.round(bounds.x + clientX);
+    var absoluteY = Math.round(bounds.y + clientY);
+    coordEl.textContent = absoluteX + ', ' + absoluteY;
+
+    var labelX = clientX + 16;
+    var labelY = clientY + 16;
+    if (labelX > window.innerWidth - 140) labelX = Math.max(4, clientX - 148);
+    if (labelY > window.innerHeight - 44) labelY = Math.max(4, clientY - 44);
+    coordEl.style.left = labelX + 'px';
+    coordEl.style.top = labelY + 'px';
+  }
+
+  function finish(channel, payload) {
+    if (done) return;
+    done = true;
+    var services = window.services || {};
+    try {
+      if (channel === 'tapkey:pick') {
+        if (typeof services.pick === 'function') services.pick(payload);
+      } else if (typeof services.cancel === 'function') {
+        services.cancel(payload);
+      }
+    } catch (err) { /* ignore */ }
+    setTimeout(function () { window.close(); }, 30);
+  }
+
+  function cancel() {
+    finish('tapkey:pick-cancel', { editPointId: editPointId });
+  }
+
+  window.addEventListener('mousemove', function (event) {
+    if (!ready) return;
+    moveLines(event.clientX, event.clientY);
+  });
+
+  window.addEventListener('mousedown', function (event) {
+    if (!ready) return;
+    if (event.button === 2) {
+      event.preventDefault();
+      cancel();
+    }
+  });
+
+  window.addEventListener('click', function (event) {
+    if (!ready) return;
+    if (event.button !== 0) return;
+    finish('tapkey:pick', {
+      x: Math.round(bounds.x + event.clientX),
+      y: Math.round(bounds.y + event.clientY),
+      editPointId: editPointId
+    });
+  });
+
+  window.addEventListener('contextmenu', function (event) {
+    event.preventDefault();
+  });
+
+  window.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancel();
+    }
+  });
+
+  window.addEventListener('dragstart', function (event) {
+    event.preventDefault();
+  });
+})();
+</script>
+</body>
+</html>

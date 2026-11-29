@@ -1,0 +1,1320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TapKey</title>
+<style>
+  :root {
+    --bg: #101318;
+    --panel: #171b22;
+    --panel-2: #1d222b;
+    --line: #2a313c;
+    --text: #e6ebf2;
+    --muted: #8b95a5;
+    --accent: #4ea1ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    background:
+      radial-gradient(circle at 18% -8%, rgba(78, 161, 255, 0.10), transparent 46%),
+      var(--bg);
+    color: var(--text);
+    font: 13px/1.5 "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  }
+  [hidden] { display: none !important; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 18px 20px 34px; }
+
+  .title-row { display: flex; align-items: center; gap: 11px; }
+  .logo-mark {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: linear-gradient(145deg, #23324c, #121722);
+    border: 1px solid rgba(78, 161, 255, 0.4);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 21px;
+    font-weight: 700;
+  }
+  h1 { margin: 0; font-size: 18px; letter-spacing: 0.5px; }
+  .sub { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+  .count {
+    margin-left: auto;
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .card {
+    margin-top: 14px;
+    padding: 12px 14px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .setting-row { display: flex; align-items: center; gap: 16px; }
+  .setting-row + .setting-row { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .setting-title { font-weight: 600; }
+  .setting-desc { margin-top: 2px; color: var(--muted); font-size: 12px; }
+  .native-status { margin-left: auto; font-size: 12px; white-space: nowrap; color: var(--muted); }
+  .native-status.is-ready { color: #5fd38d; }
+  .native-status.is-starting { color: #ffcf8a; }
+  .native-status.is-failed { color: #ff8d8d; }
+  .btn.small { padding: 6px 10px; font-size: 12px; }
+
+  .switch {
+    flex: none;
+    position: relative;
+    display: inline-block;
+    width: 42px;
+    height: 24px;
+    margin-left: auto;
+  }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .track {
+    position: absolute;
+    inset: 0;
+    background: #2b3340;
+    border: 1px solid #3a4352;
+    border-radius: 999px;
+    transition: background 0.18s, border-color 0.18s;
+  }
+  .track::after {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #9aa6b8;
+    transition: transform 0.18s, background 0.18s;
+  }
+  .switch input:checked + .track {
+    background: rgba(78, 161, 255, 0.35);
+    border-color: rgba(78, 161, 255, 0.65);
+  }
+  .switch input:checked + .track::after {
+    transform: translateX(18px);
+    background: #ffffff;
+  }
+
+  .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 14px 0 18px; }
+  .btn {
+    appearance: none;
+    padding: 8px 13px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--panel-2);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .btn:hover { background: #232a35; border-color: #3d4a5e; }
+  .btn.primary {
+    background: linear-gradient(180deg, #3f8ff0, #2f78d4);
+    border-color: #4c96ee;
+    color: #ffffff;
+  }
+  .btn.primary:hover { background: linear-gradient(180deg, #4fa0ff, #347fdc); }
+  .btn.danger { color: #ff8d8d; border-color: rgba(255, 107, 107, 0.3); }
+  .btn.danger:hover { background: rgba(255, 107, 107, 0.1); }
+  .actions-tip { color: var(--muted); font-size: 12px; }
+
+  .list-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin: 0 2px 8px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .list { display: flex; flex-direction: column; gap: 10px; }
+  .point {
+    display: flex;
+    gap: 12px;
+    padding: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    transition: border-color 0.15s;
+  }
+  .point:hover { border-color: #344050; }
+  .point-index {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    margin-top: 2px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .point-body { flex: 1; min-width: 0; }
+  .point-top { display: flex; gap: 10px; }
+  .point-name {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #0e1218;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+  }
+  .point-name:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(78, 161, 255, 0.15);
+  }
+  .point-action {
+    flex: none;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #0e1218;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+  .delay-field {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .delay-field input {
+    width: 90px;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #0e1218;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    text-align: right;
+    outline: none;
+  }
+  .delay-field input:focus {
+    border-color: var(--accent);
+  }
+  .delay-unit { color: var(--muted); font-size: 12px; }
+  .point-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin: 8px 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .coord { font-family: Consolas, "Courier New", monospace; }
+  .hotkey { color: #a9d2ff; }
+  .hotkey.unset { color: var(--muted); }
+  .point-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .point-actions .btn { padding: 5px 10px; border-radius: 7px; font-size: 12px; }
+
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 44px 16px;
+    border: 1px dashed var(--line);
+    border-radius: 14px;
+    background: rgba(23, 27, 34, 0.45);
+    color: var(--muted);
+    text-align: center;
+  }
+  .empty-icon { font-size: 34px; line-height: 1; color: var(--accent); opacity: 0.7; }
+  .empty p { margin: 0; }
+  .empty .empty-title { color: var(--text); font-size: 14px; }
+
+  .tips {
+    margin-top: 20px;
+    color: #77828f;
+    font-size: 12px;
+    line-height: 1.8;
+  }
+  .tips p { margin: 0; }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    z-index: 10;
+    max-width: 80vw;
+    padding: 8px 14px;
+    border: 1px solid rgba(78, 161, 255, 0.4);
+    border-radius: 9px;
+    background: #22334a;
+    color: #e8f2ff;
+    font-size: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-50%) translateY(12px);
+    transition: opacity 0.2s, transform 0.2s;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #2c3440; border-radius: 999px; border: 2px solid var(--bg); }
+  ::-webkit-scrollbar-track { background: transparent; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title-row">
+      <div class="logo-mark">⌖</div>
+      <div>
+        <h1>TapKey</h1>
+        <p class="sub">点击点位管理 · 为每个点位绑定 uTools 全局快捷键</p>
+      </div>
+      <div class="count" id="count">0 个点位</div>
+    </div>
+  </header>
+
+  <section class="card">
+    <div class="setting-row">
+      <div>
+        <div class="setting-title">点击后恢复鼠标指针原位置</div>
+        <div class="setting-desc">开启后，点击完成约 250ms 会把鼠标移回触发前的位置；关闭则指针停在点击处。</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="restoreCursor">
+        <span class="track"></span>
+      </label>
+    </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-title">快捷键触发后延时</div>
+        <div class="setting-desc">按下快捷键后先等待指定时间，再移动指针并点击。0–2000ms，默认 0。</div>
+      </div>
+      <div class="delay-field">
+        <input type="number" id="clickDelay" min="0" max="2000" step="50">
+        <span class="delay-unit">ms</span>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-title">原生点击状态</div>
+        <div class="setting-desc">默认使用快速原生点击器（约 0.2 秒完成）；点击器缺失时自动回退到 PowerShell 辅助。</div>
+      </div>
+      <span class="native-status" id="nativeStatus">检测中…</span>
+      <button type="button" class="btn small" id="nativeRetryBtn">重新检测</button>
+    </div>
+  </section>
+
+  <section class="actions">
+    <button type="button" class="btn primary" id="addCursorBtn">＋ 读取鼠标位置（3 秒后）</button>
+    <button type="button" class="btn" id="pickScreenBtn">⌖ 全屏取点</button>
+    <span class="actions-tip">读取鼠标位置会先隐藏窗口，3 秒内把鼠标移到目标处；全屏取点更直观。</span>
+  </section>
+
+  <section class="list-head">
+    <span>点位列表</span>
+    <span>名称与动作修改后立即保存</span>
+  </section>
+
+  <section class="list" id="list" hidden></section>
+
+  <section class="empty" id="empty">
+    <div class="empty-icon">⌖</div>
+    <p class="empty-title">还没有点位</p>
+    <p>读取鼠标位置（3 秒后），或使用全屏取点添加第一个点位。</p>
+  </section>
+
+  <section class="tips">
+    <p>· 添加点位后，在 uTools「全局快捷键」设置中为「点击点位：名称」绑定快捷键。</p>
+    <p>· 重命名会改变指令名，已绑定的快捷键可能失效，需要重新设置。</p>
+    <p>· 快捷键触发时不显示主界面，直接点击目标位置；测试点击会隐藏主界面后执行。</p>
+    <p>· 默认使用 Windows 原生快速点击器（约 0.2 秒）；可在上方设置「快捷键触发后延时」（0–2000ms）。</p>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var STORAGE_KEY = 'tapkey.settings.v1';
+  var POINT_CODE_PREFIX = 'tapkey-point-';
+  var CMD_PREFIX = '点击点位：';
+  var NAME_MAX = 60;
+  var ACTIONS = [
+    { value: 'left', label: '左键单击' },
+    { value: 'right', label: '右键单击' },
+    { value: 'double', label: '左键双击' }
+  ];
+
+  var settings = { restoreCursor: false, clickDelay: 0, points: [] };
+  var pickerBusy = false;
+  var pendingPickEditId = null;
+  var pickerWindow = null;
+  var pickerWatch = null;
+  var testing = false;
+  var capturingCursor = false;
+  var toastTimer = null;
+
+  var listEl = document.getElementById('list');
+  var emptyEl = document.getElementById('empty');
+  var countEl = document.getElementById('count');
+  var restoreEl = document.getElementById('restoreCursor');
+  var clickDelayEl = document.getElementById('clickDelay');
+  var toastEl = document.getElementById('toast');
+  var nativeStatusEl = document.getElementById('nativeStatus');
+  var nativeRetryBtn = document.getElementById('nativeRetryBtn');
+
+  var NATIVE_REASON_TEXT = {
+    'no-spawn': '无法加载 child_process',
+    'script-missing': '找不到 native-click.ps1',
+    'spawn-error': 'PowerShell 启动失败',
+    'exited': '辅助进程已退出',
+    'start-timeout': '启动超时'
+  };
+
+  /* ---------------- 基础工具 ---------------- */
+
+  function toast(message) {
+    toastEl.textContent = message;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.classList.remove('show');
+    }, 2200);
+  }
+
+  function notify(message) {
+    if (typeof utools.showNotification === 'function') {
+      try {
+        utools.showNotification(message);
+        return;
+      } catch (err) { /* 忽略通知失败 */ }
+    }
+    try { console.warn(message); } catch (err) { /* ignore */ }
+  }
+
+  function delay(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  /* ---------------- 原生点击状态 ---------------- */
+
+  function nativeStatusInfo() {
+    var services = window.services;
+    if (!services || typeof services.nativeClickStatus !== 'function') return null;
+    try { return services.nativeClickStatus(); } catch (err) { return null; }
+  }
+
+  function nativeStatusText(info) {
+    if (!info) return 'preload 未加载，请完全退出并重启 uTools';
+    if (info.mode === 'fast') return '就绪（快速）';
+    if (info.mode === 'powershell') {
+      if (info.state === 'starting') return '启动中（回退模式）';
+      if (info.state === 'ready') return '就绪（回退模式）';
+      if (info.state === 'failed') {
+        var psReason = NATIVE_REASON_TEXT[info.reason] || info.reason || '未知原因';
+        return '失败（' + psReason + '）';
+      }
+      if (info.state === 'not-started') return '待启动（回退模式）';
+      return '未知状态';
+    }
+    if (info.state === 'not-started') return '未启动';
+    if (info.state === 'starting') return '启动中（首次可能较慢）';
+    if (info.state === 'ready') return '就绪';
+    if (info.state === 'failed') {
+      var reason = NATIVE_REASON_TEXT[info.reason] || info.reason || '未知原因';
+      return '失败（' + reason + '）';
+    }
+    return '未知状态';
+  }
+
+  function nativeFailureReason() {
+    var info = nativeStatusInfo();
+    if (!info) return 'preload 未加载';
+    if (info.mode === 'fast') return '点击器无响应';
+    if (info.mode === 'powershell' && info.state === 'starting') return '回退模式正在启动';
+    if (info.reason) return NATIVE_REASON_TEXT[info.reason] || info.reason;
+    if (info.state === 'starting') return 'PowerShell 正在启动';
+    if (info.state === 'ready') return '点击命令无响应';
+    return '辅助进程未启动';
+  }
+
+  function refreshNativeStatus() {
+    if (!nativeStatusEl) return;
+    var info = nativeStatusInfo();
+    var cls = 'native-status';
+    if (!info) cls += ' is-failed';
+    else if (info.mode === 'fast') cls += ' is-ready';
+    else if (info.mode === 'powershell') {
+      if (info.state === 'ready') cls += ' is-ready';
+      else if (info.state === 'starting') cls += ' is-starting';
+      else if (info.state === 'failed') cls += ' is-failed';
+      else cls += ' is-idle';
+    }
+    else if (info.state === 'ready') cls += ' is-ready';
+    else if (info.state === 'starting') cls += ' is-starting';
+    else if (info.state === 'failed') cls += ' is-failed';
+    else cls += ' is-idle';
+    nativeStatusEl.className = cls;
+    nativeStatusEl.textContent = nativeStatusText(info);
+    nativeStatusEl.title = info && info.lastError ? info.lastError : '';
+  }
+
+  function isMainWindow() {
+    try { return utools.getWindowType() === 'main'; } catch (err) { return true; }
+  }
+
+  function generateId() {
+    return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function findPoint(id) {
+    for (var i = 0; i < settings.points.length; i++) {
+      if (settings.points[i].id === id) return settings.points[i];
+    }
+    return null;
+  }
+
+  function uniqueName() {
+    var used = new Set(settings.points.map(function (p) { return p.name; }));
+    var index = 1;
+    while (used.has('点位 ' + index)) index++;
+    return '点位 ' + index;
+  }
+
+  function cmdLabelFor(point) {
+    return CMD_PREFIX + point.name;
+  }
+
+  /* ---------------- 数据读写 ---------------- */
+
+  function normalizePoint(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.x === '' || raw.y === '' || raw.x == null || raw.y == null) return null;
+    var x = Number(raw.x);
+    var y = Number(raw.y);
+    if (!isFinite(x) || !isFinite(y)) return null;
+
+    var id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) id = generateId();
+
+    var name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    name = name.replace(/[\u0000-\u001f]/g, '').slice(0, NAME_MAX).trim();
+    if (!name) name = '点位';
+
+    var action = raw.action;
+    if (action !== 'left' && action !== 'right' && action !== 'double') action = 'left';
+
+    return {
+      id: id,
+      name: name,
+      x: Math.round(x),
+      y: Math.round(y),
+      action: action
+    };
+  }
+
+  function loadSettings() {
+    var raw = null;
+    try { raw = utools.dbStorage.getItem(STORAGE_KEY); } catch (err) { raw = null; }
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw); } catch (err) { raw = null; }
+    }
+
+    var loaded = { restoreCursor: false, clickDelay: 0, points: [] };
+    if (!raw || typeof raw !== 'object') return loaded;
+
+    loaded.restoreCursor = raw.restoreCursor === true;
+
+    var rawDelay = Number(raw.clickDelay);
+    if (!isFinite(rawDelay)) rawDelay = 0;
+    loaded.clickDelay = Math.min(2000, Math.max(0, Math.round(rawDelay)));
+    var rawPoints = raw.points;
+    if (typeof rawPoints === 'string') {
+      try { rawPoints = JSON.parse(rawPoints); } catch (err) { rawPoints = []; }
+    }
+    if (!Array.isArray(rawPoints)) rawPoints = [];
+    var seenIds = new Set();
+    var seenNames = new Set();
+
+    for (var i = 0; i < rawPoints.length; i++) {
+      var point = normalizePoint(rawPoints[i]);
+      if (!point) continue;
+      if (seenIds.has(point.id)) continue;
+
+      var baseName = point.name;
+      var nameIndex = 2;
+      while (seenNames.has(point.name)) {
+        point.name = baseName + ' (' + nameIndex + ')';
+        nameIndex++;
+      }
+
+      seenIds.add(point.id);
+      seenNames.add(point.name);
+      loaded.points.push(point);
+    }
+    return loaded;
+  }
+
+  function saveSettings() {
+    try {
+      utools.dbStorage.setItem(STORAGE_KEY, settings);
+    } catch (err) {
+      toast('保存失败，请重试');
+      try { console.error(err); } catch (e) { /* ignore */ }
+    }
+  }
+
+  /* ---------------- 动态功能同步 ---------------- */
+
+  // 按当前点位差异同步：清理过期功能，并更新/创建现存功能。
+  // 不做“全部移除再重建”，避免每次进入都让已绑定的快捷键失效。
+  function syncFeatures() {
+    var desired = new Set();
+    settings.points.forEach(function (point) {
+      desired.add(POINT_CODE_PREFIX + point.id);
+    });
+
+    var existing = [];
+    try { existing = utools.getFeatures() || []; } catch (err) { existing = []; }
+
+    var existingByCode = Object.create(null);
+    existing.forEach(function (feature) {
+      if (!feature || typeof feature.code !== 'string') return;
+      if (feature.code.indexOf(POINT_CODE_PREFIX) !== 0) return; // 保留管理入口等其他功能
+      existingByCode[feature.code] = feature;
+      if (desired.has(feature.code)) return;
+      try { utools.removeFeature(feature.code); } catch (err) { /* ignore */ }
+    });
+
+    settings.points.forEach(function (point) {
+      var code = POINT_CODE_PREFIX + point.id;
+      var label = cmdLabelFor(point);
+      var description = '点击屏幕点位：' + point.name;
+      var old = existingByCode[code];
+      var oldCmds = old && Array.isArray(old.cmds) ? old.cmds : null;
+
+      // 指令未变化时不重复写入，避免影响已绑定的全局快捷键
+      if (old && oldCmds && oldCmds.length === 1 && oldCmds[0] === label && old.description === description) {
+        return;
+      }
+
+      try {
+        utools.setFeature({
+          code: code,
+          description: description,
+          icon: 'logo.png',
+          mainHide: true,
+          cmds: [label]
+        });
+      } catch (err) {
+        try { console.error('setFeature failed', err); } catch (e) { /* ignore */ }
+      }
+    });
+  }
+
+  /* ---------------- 界面渲染 ---------------- */
+
+  function makeButton(act, label, danger) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn' + (danger ? ' danger' : '');
+    btn.dataset.act = act;
+    btn.textContent = label;
+    return btn;
+  }
+
+  function buildRow(point, index) {
+    var row = document.createElement('div');
+    row.className = 'point';
+    row.dataset.id = point.id;
+
+    var num = document.createElement('div');
+    num.className = 'point-index';
+    num.textContent = String(index + 1).padStart(2, '0');
+    row.appendChild(num);
+
+    var body = document.createElement('div');
+    body.className = 'point-body';
+
+    var top = document.createElement('div');
+    top.className = 'point-top';
+
+    var nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'point-name';
+    nameInput.maxLength = NAME_MAX;
+    nameInput.spellcheck = false;
+    nameInput.value = point.name;
+    nameInput.title = '点位名称，会作为指令名的一部分';
+    top.appendChild(nameInput);
+
+    var select = document.createElement('select');
+    select.className = 'point-action';
+    ACTIONS.forEach(function (action) {
+      var option = document.createElement('option');
+      option.value = action.value;
+      option.textContent = action.label;
+      if (point.action === action.value) option.selected = true;
+      select.appendChild(option);
+    });
+    top.appendChild(select);
+    body.appendChild(top);
+
+    var meta = document.createElement('div');
+    meta.className = 'point-meta';
+
+    var coord = document.createElement('span');
+    coord.className = 'coord';
+    coord.textContent = '坐标 ' + point.x + ', ' + point.y + ' (DIP)';
+    meta.appendChild(coord);
+
+    var hotkey = document.createElement('span');
+    hotkey.className = 'hotkey unset';
+    hotkey.textContent = '快捷键：未设置';
+    meta.appendChild(hotkey);
+
+    body.appendChild(meta);
+
+    var actions = document.createElement('div');
+    actions.className = 'point-actions';
+    actions.appendChild(makeButton('hotkey', '设置快捷键', false));
+    actions.appendChild(makeButton('repick', '重新取点', false));
+    actions.appendChild(makeButton('test', '测试', false));
+    actions.appendChild(makeButton('delete', '删除', true));
+    body.appendChild(actions);
+
+    row.appendChild(body);
+    return row;
+  }
+
+  function refreshHotkeys() {
+    var rows = listEl.querySelectorAll('.point');
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var point = findPoint(row.dataset.id);
+      if (!point) continue;
+      var hotkey = null;
+      try { hotkey = utools.getCmdHotKey(cmdLabelFor(point)); } catch (err) { hotkey = null; }
+      var el = row.querySelector('.hotkey');
+      if (el) {
+        el.textContent = '快捷键：' + (hotkey || '未设置');
+        el.classList.toggle('unset', !hotkey);
+      }
+    }
+  }
+
+  function render() {
+    restoreEl.checked = settings.restoreCursor === true;
+    if (clickDelayEl) clickDelayEl.value = String(settings.clickDelay);
+    countEl.textContent = settings.points.length + ' 个点位';
+
+    listEl.innerHTML = '';
+    var hasPoints = settings.points.length > 0;
+    listEl.hidden = !hasPoints;
+    emptyEl.hidden = hasPoints;
+
+    if (hasPoints) {
+      settings.points.forEach(function (point, index) {
+        listEl.appendChild(buildRow(point, index));
+      });
+    }
+    refreshHotkeys();
+    refreshNativeStatus();
+  }
+
+  /* ---------------- 点位操作 ---------------- */
+
+  function validateName(name, selfId) {
+    if (!name) return '名称不能为空';
+    if (name.length > NAME_MAX) return '名称不能超过 ' + NAME_MAX + ' 个字符';
+    if (/[\u0000-\u001f\\/:*?"<>|]/.test(name)) {
+      return '名称不能包含 \\ / : * ? " < > | 等字符';
+    }
+    var duplicated = settings.points.some(function (point) {
+      return point.id !== selfId && point.name === name;
+    });
+    if (duplicated) return '已存在同名点位';
+    return '';
+  }
+
+  async function addAtCursor() {
+    if (capturingCursor || pickerBusy || testing) return;
+    capturingCursor = true;
+    // 点击按钮时鼠标正停在按钮上，立即读取会记录到插件窗口自身的位置。
+    // 因此先隐藏窗口并给出 3 秒时间，让用户把鼠标移到真正的目标处。
+    notify('TapKey：3 秒后记录鼠标位置，请把鼠标移到目标处');
+    try {
+      if (isMainWindow()) {
+        try { utools.hideMainWindow(false); } catch (err) { /* ignore */ }
+      }
+      await delay(3000);
+
+      var cursor = null;
+      try { cursor = utools.getCursorScreenPoint(); } catch (err) { cursor = null; }
+      restoreManagerWindow();
+
+      if (!cursor) {
+        toast('无法获取当前鼠标位置');
+        return;
+      }
+
+      var point = {
+        id: generateId(),
+        name: uniqueName(),
+        x: Math.round(Number(cursor.x) || 0),
+        y: Math.round(Number(cursor.y) || 0),
+        action: 'left'
+      };
+      settings.points.push(point);
+      saveSettings();
+      syncFeatures();
+      render();
+      toast('已添加「' + point.name + '」：' + point.x + ', ' + point.y);
+    } finally {
+      capturingCursor = false;
+    }
+  }
+
+  function renamePoint(id, value) {
+    var point = findPoint(id);
+    if (!point) return;
+
+    var name = String(value == null ? '' : value).trim();
+    var error = validateName(name, id);
+    if (error) {
+      toast(error);
+      var input = listEl.querySelector('.point[data-id="' + id + '"] .point-name');
+      if (input) input.value = point.name;
+      return;
+    }
+    if (name === point.name) {
+      var sameInput = listEl.querySelector('.point[data-id="' + id + '"] .point-name');
+      if (sameInput) sameInput.value = point.name;
+      return;
+    }
+
+    point.name = name;
+    saveSettings();
+    syncFeatures();
+    refreshHotkeys();
+    var renamedInput = listEl.querySelector('.point[data-id="' + id + '"] .point-name');
+    if (renamedInput) renamedInput.value = point.name;
+    toast('已重命名，请重新检查快捷键绑定');
+  }
+
+  function updateAction(id, action) {
+    var point = findPoint(id);
+    if (!point) return;
+    if (action !== 'left' && action !== 'right' && action !== 'double') return;
+    point.action = action;
+    saveSettings();
+    syncFeatures();
+    toast('已更新点击动作');
+  }
+
+  function deletePoint(id) {
+    var point = findPoint(id);
+    if (!point) return;
+    settings.points = settings.points.filter(function (item) { return item.id !== id; });
+    saveSettings();
+    syncFeatures();
+    render();
+    toast('已删除「' + point.name + '」');
+  }
+
+  function setHotkey(id) {
+    var point = findPoint(id);
+    if (!point) return;
+    try {
+      utools.redirectHotKeySetting(cmdLabelFor(point));
+    } catch (err) {
+      notify('无法打开 uTools 全局快捷键设置');
+    }
+  }
+
+  /* ---------------- 点击执行 ---------------- */
+
+  function toPhysical(point) {
+    try {
+      var result = utools.dipToScreenPoint({ x: point.x, y: point.y });
+      if (result && isFinite(result.x) && isFinite(result.y)) {
+        return { x: Math.round(result.x), y: Math.round(result.y) };
+      }
+    } catch (err) { /* ignore */ }
+    return { x: Math.round(point.x), y: Math.round(point.y) };
+  }
+
+  var nativeFallbackNotified = false;
+
+  function notifyNativeFallback() {
+    if (nativeFallbackNotified) return;
+    nativeFallbackNotified = true;
+    notify('原生点击不可用（' + nativeFailureReason() + '），已回退到 uTools 点击');
+  }
+
+  function utoolsClick(action, physical) {
+    if (action === 'right') {
+      if (typeof utools.simulateMouseRightClick !== 'function') return false;
+      utools.simulateMouseRightClick(physical.x, physical.y);
+    } else if (action === 'double') {
+      if (typeof utools.simulateMouseDoubleClick !== 'function') return false;
+      utools.simulateMouseDoubleClick(physical.x, physical.y);
+    } else {
+      if (typeof utools.simulateMouseClick !== 'function') return false;
+      utools.simulateMouseClick(physical.x, physical.y);
+    }
+    return true;
+  }
+
+  async function performClick(point, restoreCursor, clickDelay) {
+    if (!point) return false;
+
+    var action = point.action === 'right' ? 'right' : (point.action === 'double' ? 'double' : 'left');
+    var dip = { x: point.x, y: point.y };
+    var origin = null;
+    if (restoreCursor) {
+      try { origin = utools.getCursorScreenPoint(); } catch (err) { origin = null; }
+    }
+
+    if (clickDelay > 0) await delay(clickDelay);
+
+    var physical = toPhysical(dip);
+    var hasMove = typeof utools.simulateMouseMove === 'function';
+
+    try {
+      // 指针始终先按物理像素移动到目标，等系统真正应用坐标后再点击
+      if (hasMove) {
+        utools.simulateMouseMove(physical.x, physical.y);
+        await delay(150);
+      }
+
+      var clicked = false;
+      try {
+        if (window.services && typeof window.services.clickAtCursor === 'function') {
+          clicked = (await window.services.clickAtCursor(action)) === true;
+        }
+      } catch (err) {
+        clicked = false;
+      }
+      refreshNativeStatus();
+
+      if (!clicked) {
+        // 原生点击不可用：回退到 uTools 模拟点击（物理坐标），只提示一次
+        notifyNativeFallback();
+        clicked = utoolsClick(action, physical);
+      }
+      if (!clicked) return false;
+    } catch (err) {
+      return false;
+    }
+
+    if (restoreCursor && origin) {
+      // 点击后再等待，确保点击事件已落地再复位指针
+      await delay(250);
+      try {
+        if (hasMove) {
+          var back = toPhysical(origin);
+          utools.simulateMouseMove(back.x, back.y);
+        }
+      } catch (err) { /* ignore */ }
+    }
+    return true;
+  }
+
+  function restoreManagerWindow() {
+    if (!isMainWindow()) return;
+    try { utools.showMainWindow(); } catch (err) { /* ignore */ }
+  }
+
+  async function testPoint(id) {
+    if (testing || pickerBusy || capturingCursor) return;
+    var point = findPoint(id);
+    if (!point) return;
+
+    testing = true;
+    var ok = false;
+    try {
+      if (isMainWindow()) {
+        try { utools.hideMainWindow(false); } catch (err) { /* ignore */ }
+        await delay(120);
+      }
+      ok = await performClick(point, settings.restoreCursor, settings.clickDelay);
+      await delay(settings.restoreCursor ? 320 : 200);
+      if (!ok) notify('点击失败，请检查点位坐标');
+    } finally {
+      restoreManagerWindow();
+      testing = false;
+    }
+    toast(ok ? '已测试点击「' + point.name + '」' : '测试失败，请检查点位坐标');
+  }
+
+  /* ---------------- 全屏取点 ---------------- */
+
+  function stopPickerWatch() {
+    if (pickerWatch) {
+      clearInterval(pickerWatch);
+      pickerWatch = null;
+    }
+  }
+
+  function startPickerWatch() {
+    stopPickerWatch();
+    pickerWatch = setInterval(function () {
+      if (!pickerBusy) {
+        stopPickerWatch();
+        return;
+      }
+      var destroyed = true;
+      try { destroyed = !pickerWindow || pickerWindow.isDestroyed(); } catch (err) { destroyed = true; }
+      if (!destroyed) return;
+
+      stopPickerWatch();
+      pickerBusy = false;
+      pendingPickEditId = null;
+      pickerWindow = null;
+      restoreManagerWindow();
+      toast('取点窗口已关闭');
+    }, 600);
+  }
+
+  function closePickerWindow() {
+    if (!pickerWindow) return;
+    try {
+      if (!pickerWindow.isDestroyed()) pickerWindow.close();
+    } catch (err) { /* ignore */ }
+    pickerWindow = null;
+  }
+
+  function openPicker(editPointId) {
+    if (pickerBusy || testing || capturingCursor) return;
+
+    pickerBusy = true;
+    var editId = editPointId || null;
+    pendingPickEditId = editId;
+
+    (async function () {
+      try {
+        if (isMainWindow()) {
+          try { utools.hideMainWindow(false); } catch (err) { /* ignore */ }
+          await delay(220);
+        }
+
+        var cursor = utools.getCursorScreenPoint();
+        var display = utools.getDisplayNearestPoint(cursor);
+        var bounds = display.bounds;
+        var captures = await utools.captureDisplay({ displayId: display.id });
+        if (!captures || !captures.length || !captures[0].image) {
+          throw new Error('未能获取屏幕截图');
+        }
+
+        var image = captures[0].image.toDataURL();
+        if (!image) throw new Error('屏幕截图内容为空');
+
+        var win = utools.createBrowserWindow('picker.html', {
+          show: false,
+          title: 'TapKey 取点',
+          x: bounds.x,
+          y: bounds.y,
+          width: bounds.width,
+          height: bounds.height,
+          transparent: true,
+          frame: false,
+          resizable: false,
+          movable: false,
+          minimizable: false,
+          maximizable: false,
+          fullscreenable: false,
+          alwaysOnTop: true,
+          skipTaskbar: true,
+          hasShadow: false,
+          roundedCorners: false,
+          enableLargerThanScreen: true,
+          acceptFirstMouse: true,
+          backgroundColor: 'rgba(255,255,255,0.01)',
+          webPreferences: {
+            preload: 'picker-preload.js'
+          }
+        }, function () {
+          setTimeout(function () {
+            if (!pickerWindow) return;
+            try { if (pickerWindow.isDestroyed()) return; } catch (err) { return; }
+            try { pickerWindow.setBounds(bounds); } catch (err) { /* ignore */ }
+            try { pickerWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (err) { /* ignore */ }
+            try {
+              pickerWindow.show();
+              pickerWindow.focus();
+            } catch (err) { /* ignore */ }
+            try {
+              pickerWindow.webContents.send('tapkey:pick-init', {
+                image: image,
+                bounds: bounds,
+                scaleFactor: display.scaleFactor,
+                editPointId: editId
+              });
+            } catch (err) {
+              pickerBusy = false;
+              pendingPickEditId = null;
+              closePickerWindow();
+              restoreManagerWindow();
+              notify('取点窗口初始化失败');
+            }
+          }, 0);
+        });
+
+        pickerWindow = win;
+        startPickerWatch();
+      } catch (err) {
+        pickerBusy = false;
+        pendingPickEditId = null;
+        restoreManagerWindow();
+        notify('取点失败：' + (err && err.message ? err.message : '未知错误'));
+      }
+    })();
+  }
+
+  function handlePickResult(data) {
+    data = data || {};
+    stopPickerWatch();
+    pickerBusy = false;
+    var editId = data.editPointId || pendingPickEditId || null;
+    pendingPickEditId = null;
+    closePickerWindow();
+
+    var x = Number(data.x);
+    var y = Number(data.y);
+    if (!isFinite(x) || !isFinite(y)) {
+      restoreManagerWindow();
+      notify('取点结果无效');
+      return;
+    }
+    x = Math.round(x);
+    y = Math.round(y);
+
+    if (editId) {
+      var point = findPoint(editId);
+      if (!point) {
+        restoreManagerWindow();
+        notify('点位不存在或已被删除');
+        return;
+      }
+      point.x = x;
+      point.y = y;
+      toast('已更新「' + point.name + '」坐标：' + x + ', ' + y);
+    } else {
+      var newPoint = {
+        id: generateId(),
+        name: uniqueName(),
+        x: x,
+        y: y,
+        action: 'left'
+      };
+      settings.points.push(newPoint);
+      toast('已添加「' + newPoint.name + '」：' + x + ', ' + y);
+    }
+
+    saveSettings();
+    syncFeatures();
+    render();
+    restoreManagerWindow();
+  }
+
+  function handlePickCancel() {
+    if (!pickerBusy && !pickerWindow) return;
+    stopPickerWatch();
+    pickerBusy = false;
+    pendingPickEditId = null;
+    closePickerWindow();
+    restoreManagerWindow();
+    toast('已取消取点');
+  }
+
+  window.addEventListener('tapkey-pick', function (event) {
+    handlePickResult(event.detail);
+  });
+  window.addEventListener('tapkey-pick-cancel', function () {
+    handlePickCancel();
+  });
+
+  /* ---------------- 快捷键触发执行 ---------------- */
+
+  function runHotkeyPoint(id) {
+    var fresh = loadSettings();
+    var point = null;
+    for (var i = 0; i < fresh.points.length; i++) {
+      if (fresh.points[i].id === id) {
+        point = fresh.points[i];
+        break;
+      }
+    }
+
+    if (!point) {
+      notify('TapKey：点位不存在或已被删除');
+      try { utools.outPlugin(); } catch (err) { /* ignore */ }
+      return;
+    }
+
+    (async function () {
+      try {
+        if (isMainWindow()) {
+          try { utools.hideMainWindow(false); } catch (err) { /* ignore */ }
+          await delay(120);
+        }
+        var ok = await performClick(point, fresh.restoreCursor, fresh.clickDelay);
+        if (!ok) notify('TapKey：点击失败');
+        await delay(fresh.restoreCursor ? 320 : 180);
+      } finally {
+        try { utools.outPlugin(); } catch (err) { /* ignore */ }
+      }
+    })();
+  }
+
+  /* ---------------- 生命周期 ---------------- */
+
+  utools.onPluginReady(function () {
+    settings = loadSettings();
+    syncFeatures();
+  });
+
+  utools.onPluginEnter(function (action) {
+    var code = (action && action.code) || '';
+    var from = (action && action.from) || 'main';
+    refreshNativeStatus();
+
+    if (code === 'tapkey-manager') {
+      settings = loadSettings();
+      syncFeatures();
+      render();
+      return;
+    }
+
+    if (code.indexOf(POINT_CODE_PREFIX) === 0) {
+      var id = code.slice(POINT_CODE_PREFIX.length);
+      if (from === 'hotkey') {
+        runHotkeyPoint(id);
+      } else {
+        // 从搜索框或超级面板进入时展示管理界面，避免空白页
+        settings = loadSettings();
+        syncFeatures();
+        render();
+      }
+      return;
+    }
+
+    settings = loadSettings();
+    syncFeatures();
+    render();
+  });
+
+  utools.onDbPull(function () {
+    settings = loadSettings();
+    syncFeatures();
+    render();
+  });
+
+  utools.onPluginDetach(function () {
+    render();
+  });
+
+  /* ---------------- 事件绑定 ---------------- */
+
+  nativeRetryBtn.addEventListener('click', function () {
+    var services = window.services;
+    if (!services || typeof services.resetNativeClick !== 'function') {
+      toast('preload 未加载，请完全退出并重启 uTools');
+      refreshNativeStatus();
+      return;
+    }
+    toast('正在重新检测原生点击…');
+    try {
+      services.resetNativeClick();
+    } catch (err) {
+      toast('重新检测失败，请完全退出并重启 uTools');
+    }
+    refreshNativeStatus();
+  });
+
+  restoreEl.addEventListener('change', function () {
+    settings.restoreCursor = restoreEl.checked === true;
+    saveSettings();
+    toast(settings.restoreCursor ? '已开启：点击后恢复指针位置' : '已关闭：指针停留在点击处');
+  });
+
+  if (clickDelayEl) {
+    clickDelayEl.addEventListener('change', function () {
+      var value = Number(clickDelayEl.value);
+      if (!isFinite(value)) value = 0;
+      value = Math.min(2000, Math.max(0, Math.round(value)));
+      settings.clickDelay = value;
+      clickDelayEl.value = String(value);
+      saveSettings();
+      toast('已设置触发延时：' + value + ' ms');
+    });
+  }
+
+  document.getElementById('addCursorBtn').addEventListener('click', addAtCursor);
+  document.getElementById('pickScreenBtn').addEventListener('click', function () {
+    openPicker(null);
+  });
+
+  listEl.addEventListener('click', function (event) {
+    var btn = event.target.closest ? event.target.closest('button[data-act]') : null;
+    if (!btn || !listEl.contains(btn)) return;
+    var row = btn.closest('.point');
+    if (!row) return;
+
+    var id = row.dataset.id;
+    var act = btn.dataset.act;
+    if (act === 'hotkey') setHotkey(id);
+    else if (act === 'repick') openPicker(id);
+    else if (act === 'test') testPoint(id);
+    else if (act === 'delete') deletePoint(id);
+  });
+
+  listEl.addEventListener('change', function (event) {
+    var row = event.target.closest ? event.target.closest('.point') : null;
+    if (!row) return;
+    var id = row.dataset.id;
+
+    if (event.target.classList.contains('point-name')) {
+      renamePoint(id, event.target.value);
+    } else if (event.target.classList.contains('point-action')) {
+      updateAction(id, event.target.value);
+    }
+  });
+
+  listEl.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter') return;
+    if (event.target.classList && event.target.classList.contains('point-name')) {
+      event.target.blur();
+    }
+  });
+  refreshNativeStatus();
+  setInterval(refreshNativeStatus, 1000);
+})();
+</script>
+</body>
+</html>

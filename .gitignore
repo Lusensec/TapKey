@@ -1,0 +1,6 @@
+# 开发用目录（技能库、规格文档、截图、构建产物）
+.trae/
+.screenshots/
+dist/
+*.upx
+.inline-*.js
