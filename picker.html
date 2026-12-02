@@ -129,7 +129,7 @@
   function finish(channel, payload) {
     if (done) return;
     done = true;
-    var services = window.services || {};
+    var services = window.tapkeyPicker || {};
     try {
       if (channel === 'tapkey:pick') {
         if (typeof services.pick === 'function') services.pick(payload);

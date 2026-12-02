@@ -1,510 +1,376 @@
 'use strict';
 
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, contextBridge } = require('electron');
 
-// 部分受限环境可能禁用 Node 内置模块，这里做容错，避免影响取点 IPC 桥接。
-let path = null;
-let fs = null;
-let spawn = null;
-try { path = require('path'); } catch (err) { path = null; }
-try { fs = require('fs'); } catch (err) { fs = null; }
-try { spawn = require('child_process').spawn; } catch (err) { spawn = null; }
-
-// 取点器窗口 -> 主界面：取点成功结果
+// ---- 取点器窗口 -> 主界面 的 IPC 桥接（保留）----
 ipcRenderer.on('tapkey:pick', (event, data) => {
   window.dispatchEvent(new CustomEvent('tapkey-pick', { detail: data }));
 });
 
-// 取点器窗口 -> 主界面：取消取点
 ipcRenderer.on('tapkey:pick-cancel', (event, data) => {
   window.dispatchEvent(new CustomEvent('tapkey-pick-cancel', { detail: data }));
 });
 
 /* --------------------------------------------------------------------------
- * Windows 原生点击（native-click.ps1）
- * uTools 的模拟点击存在落点偏移，这里在光标已就位后用 user32 mouse_event
- * 在当前位置点击；原生不可用时返回 false，由页面回退到 uTools 点击。
+ * 可选的原生精确点击（默认开启）
+ * 用系统自带 PowerShell 运行同目录的 native-click.ps1：DPI 感知下 SetCursorPos
+ * 移动 + user32 mouse_event 点击。脚本为纯文本，可被审核方直接阅读审计。
+ *
+ * 常驻模式：启动一次 PowerShell（约 3.5s 冷启动只付一次），之后命令走 stdin，
+ * 亚秒级完成点击；失败时回退到一次性 spawn，再回退到 uTools 内置点击。
  * ------------------------------------------------------------------------ */
 
-const HAS_SPAWN = typeof spawn === 'function';
 const IS_WINDOWS = process.platform === 'win32';
-const START_TIMEOUT_MS = 8000;
-const CLICK_WAIT_MS = 5000;
-const FAIL_RETRY_MS = 15000;
-const COMMAND_TIMEOUT_MS = 800;
+
+let path = null;
+let fs = null;
+let os = null;
+let spawn = null;
+try { path = require('path'); } catch (err) { path = null; }
+try { fs = require('fs'); } catch (err) { fs = null; }
+try { os = require('os'); } catch (err) { os = null; }
+try { spawn = require('child_process').spawn; } catch (err) { spawn = null; }
+
 const SCRIPT_PATH = path ? path.join(__dirname, 'native-click.ps1') : '';
-const EXE_PATH = path ? path.join(__dirname, 'native-click.exe') : '';
-const EXE_TIMEOUT_MS = 1500;
+const SERVER_START_TIMEOUT_MS = 8000; // 首次 PowerShell + Add-Type 约 3.5s
+const COMMAND_TIMEOUT_MS = 2000; // 常驻单条命令等待
+const ONSHOT_TIMEOUT_MS = 6000; // 一次性 spawn 兜底
 
 function resolvePowerShellPath() {
-  const root = process.env.SystemRoot || 'C:\\Windows';
+  const root = (typeof process !== 'undefined' && process.env && process.env.SystemRoot) || 'C:\\Windows';
   if (path && fs) {
     try {
       const full = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       if (fs.existsSync(full)) return full;
-    } catch (err) { /* 回退到 PATH 中的 powershell.exe */ }
+    } catch (err) { /* fall back to PATH */ }
   }
   return 'powershell.exe';
 }
 
-const POWERSHELL_PATH = resolvePowerShellPath();
+const POWERSHELL_PATH = IS_WINDOWS ? resolvePowerShellPath() : '';
 
-let child = null;
-let childReady = false;
-let starting = null;
-let pendingResolve = null;
-let disposed = false;
+/* ---------------- 诊断日志 ---------------- */
+
+const LOG_DIR = os ? path.join(os.homedir(), 'TapKey-log') : '';
+const LOG_FILE = LOG_DIR ? path.join(LOG_DIR, 'tapkey.log') : '';
+const LOG_MAX_BYTES = 1000000;
+
+function appendLog(entry) {
+  if (!LOG_FILE || !fs || !path) return;
+  try {
+    if (!fs.existsSync(LOG_DIR)) fs.mkdirSync(LOG_DIR, { recursive: true });
+    const line = JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, ...entry });
+    let size = 0;
+    try { size = fs.statSync(LOG_FILE).size; } catch (err) { size = 0; }
+    if (size + line.length > LOG_MAX_BYTES) {
+      try { fs.writeFileSync(LOG_FILE, ''); } catch (err) { /* ignore */ }
+    }
+    fs.appendFileSync(LOG_FILE, line + '\n');
+  } catch (err) { /* 日志本身失败不影响功能 */ }
+}
+
+function logPath() { return LOG_FILE; }
+function logDir() { return LOG_DIR; }
+
+function clearLog() {
+  if (!LOG_FILE || !fs) return;
+  try { if (fs.existsSync(LOG_FILE)) fs.writeFileSync(LOG_FILE, ''); } catch (err) { /* ignore */ }
+}
+
+function scriptExists() {
+  return !!(SCRIPT_PATH && fs && fs.existsSync(SCRIPT_PATH));
+}
+
+function powershellExists() {
+  if (!POWERSHELL_PATH || !fs) return false;
+  if (POWERSHELL_PATH === 'powershell.exe') return true; // 依赖 PATH，无法简单校验
+  try { return fs.existsSync(POWERSHELL_PATH); } catch (err) { return false; }
+}
+
+// 记录一次进程启动时的关键状态
+appendLog({
+  type: 'boot',
+  platform: process.platform,
+  isWindows: IS_WINDOWS,
+  spawnAvailable: !!spawn,
+  fsAvailable: !!fs,
+  scriptPath: SCRIPT_PATH,
+  scriptExists: scriptExists(),
+  powershellPath: POWERSHELL_PATH,
+  powershellExists: powershellExists()
+});
+
+/* ---------------- 常驻原生点击服务 ---------------- */
+
+let serverProc = null;
+let serverReady = false;
+let serverStarting = null;
+let serverPending = null;
 let queue = Promise.resolve();
 
-const runtime = {
-  state: 'not-started',
-  reason: '',
-  lastError: '',
-  readyAt: 0,
-  failedAt: 0,
-  pid: 0
-};
-
-function truncate(text, max) {
-  const str = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
-  return str.length > max ? str.slice(0, max) : str;
-}
-
-function updateState(nextState, reason, detail) {
-  const changed = runtime.state !== nextState || runtime.reason !== (reason || '');
-  runtime.state = nextState;
-  runtime.reason = reason || '';
-  if (detail !== undefined) runtime.lastError = truncate(detail, 300);
-  if (nextState === 'ready') {
-    runtime.readyAt = Date.now();
-    runtime.failedAt = 0;
-  } else if (nextState === 'failed') {
-    runtime.failedAt = Date.now();
-  } else if (nextState === 'not-started') {
-    runtime.pid = 0;
-  }
-  if (changed) {
-    console.log(
-      '[native-click] state=' + runtime.state +
-      ' reason=' + (runtime.reason || '-') +
-      (runtime.lastError ? ' error=' + runtime.lastError : '') +
-      (runtime.pid ? ' pid=' + runtime.pid : '')
-    );
-  }
-}
-
-function isChildAlive() {
-  return !!child && child.exitCode === null && !child.killed;
-}
-
-function resolvePending(value) {
-  if (!pendingResolve) return;
-  const resolveCommand = pendingResolve;
-  pendingResolve = null;
-  resolveCommand(value);
-}
-
-function terminateChild(graceful) {
-  const proc = child;
-  child = null;
-  childReady = false;
-
-  resolvePending(false);
-  if (!proc) return;
-
-  if (graceful) {
-    try {
-      if (proc.stdin && proc.stdin.writable) proc.stdin.write('quit\n');
-    } catch (err) { /* ignore */ }
-    setTimeout(() => {
-      try { proc.kill(); } catch (err) { /* ignore */ }
-    }, 200);
-  } else {
-    try { proc.kill(); } catch (err) { /* ignore */ }
-  }
-}
-
-function scriptMissing() {
-  if (!SCRIPT_PATH) return true;
-  if (!fs) return false;
-  try { return !fs.existsSync(SCRIPT_PATH); } catch (err) { return true; }
-}
-
-function hasExe() {
-  if (!IS_WINDOWS || !fs || !EXE_PATH) return false;
-  try { return fs.existsSync(EXE_PATH); } catch (err) { return false; }
-}
-
-function startProcess() {
-  if (starting) return starting;
-  if (disposed) return Promise.resolve(false);
-
-  if (!HAS_SPAWN) {
-    updateState('failed', 'no-spawn', '无法加载 child_process');
-    return Promise.resolve(false);
-  }
-  if (!IS_WINDOWS) {
-    updateState('failed', 'spawn-error', '仅支持 Windows 平台');
-    return Promise.resolve(false);
-  }
-  if (scriptMissing()) {
-    updateState('failed', 'script-missing', '找不到 ' + (SCRIPT_PATH || 'native-click.ps1'));
+function startServer() {
+  if (serverProc && serverReady) return Promise.resolve(true);
+  if (serverStarting) return serverStarting;
+  if (!IS_WINDOWS || !spawn || !SCRIPT_PATH || !scriptExists()) {
+    appendLog({ type: 'server:unavailable', reason: !IS_WINDOWS ? 'not-windows' : (!spawn ? 'spawn-unavailable' : 'script-missing'), scriptPath: SCRIPT_PATH });
     return Promise.resolve(false);
   }
 
-  const startPromise = new Promise((resolve) => {
+  serverStarting = new Promise((resolve) => {
     let settled = false;
-    let buffer = '';
-    let startTimer = null;
-    let proc = null;
+    let buf = '';
 
-    const settleStart = (ok) => {
-      if (settled) return;
-      settled = true;
-      if (startTimer) clearTimeout(startTimer);
-      resolve(!!ok);
-    };
-
+    let proc;
     try {
       proc = spawn(POWERSHELL_PATH, [
-        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy', 'Bypass',
+        '-WindowStyle', 'Hidden',
+        '-File', SCRIPT_PATH,
+        '-Mode', 'serve'
+      ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (err) {
+      appendLog({ type: 'server:spawn-error', err: String((err && err.message) || err) });
+      serverStarting = null;
+      resolve(false);
+      return;
+    }
+
+    serverProc = proc;
+    serverReady = false;
+    appendLog({ type: 'server:start', pid: proc.pid || 0, powershellPath: POWERSHELL_PATH, scriptPath: SCRIPT_PATH });
+
+    const timer = setTimeout(() => {
+      // 启动超时：不杀进程（可能仍在 JIT），本次等待判失败；就绪后仍可用
+      if (settled) return;
+      settled = true;
+      appendLog({ type: 'server:start-timeout', pid: proc.pid || 0 });
+      serverStarting = null;
+      resolve(false);
+    }, SERVER_START_TIMEOUT_MS);
+
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      buf += String(chunk == null ? '' : chunk);
+      let index;
+      while ((index = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, index).trim();
+        buf = buf.slice(index + 1);
+        if (!line) continue;
+        if (line === 'ready') {
+          serverReady = true;
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            appendLog({ type: 'server:ready', pid: proc.pid || 0 });
+            serverStarting = null;
+            resolve(true);
+          }
+        } else if (line === 'ok') {
+          if (serverPending) { const p = serverPending; serverPending = null; p(true); }
+        } else if (line === 'err') {
+          if (serverPending) { const p = serverPending; serverPending = null; p(false); }
+        }
+      }
+    });
+
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (chunk) => {
+      const text = String(chunk == null ? '' : chunk).trim();
+      if (text) appendLog({ type: 'server:stderr', text: text.slice(-300) });
+    });
+
+    proc.on('close', (code) => {
+      if (serverProc === proc) { serverProc = null; serverReady = false; }
+      if (serverPending) { const p = serverPending; serverPending = null; p(false); }
+      appendLog({ type: 'server:closed', code: code });
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        serverStarting = null;
+        resolve(false);
+      }
+    });
+
+    proc.on('error', (err) => {
+      if (serverProc === proc) { serverProc = null; serverReady = false; }
+      appendLog({ type: 'server:spawn-error', err: String((err && err.message) || err) });
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        serverStarting = null;
+        resolve(false);
+      }
+    });
+  });
+  return serverStarting;
+}
+
+function stopServer() {
+  const proc = serverProc;
+  serverProc = null;
+  serverReady = false;
+  serverStarting = null;
+  if (serverPending) { const p = serverPending; serverPending = null; p(false); }
+  if (!proc) return;
+  appendLog({ type: 'server:stop' });
+  try { if (proc.stdin && proc.stdin.writable) proc.stdin.write('quit\n'); } catch (err) { /* ignore */ }
+  setTimeout(() => { try { proc.kill(); } catch (err) { /* ignore */ } }, 300);
+}
+
+function sendCommand(action, x, y) {
+  const proc = serverProc;
+  if (!proc || !serverReady) return Promise.resolve(false);
+
+  return new Promise((resolve) => {
+    let done = false;
+    const pending = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (serverPending === pending) serverPending = null;
+      resolve(!!ok);
+    };
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      if (serverPending === pending) serverPending = null;
+      appendLog({ type: 'server:cmd-timeout', action: action, x: x, y: y });
+      stopServer(); // 命令卡住 → 停掉，下次点击会重启
+      resolve(false);
+    }, COMMAND_TIMEOUT_MS);
+    serverPending = pending;
+
+    const args = [action];
+    if (isFinite(x) && isFinite(y)) args.push(String(Math.round(x)), String(Math.round(y)));
+    try {
+      proc.stdin.write(args.join(' ') + '\n');
+    } catch (err) {
+      pending(false);
+    }
+  });
+}
+
+// 一次性 spawn 兜底（无常驻服务可用时）
+function runOneshot(action, x, y) {
+  if (!IS_WINDOWS || !spawn || !SCRIPT_PATH || !scriptExists()) {
+    appendLog({ type: 'native:unavailable', action: action, reason: !IS_WINDOWS ? 'not-windows' : (!spawn ? 'spawn-unavailable' : 'script-missing') });
+    return Promise.resolve(false);
+  }
+  const args = [action];
+  if (isFinite(x) && isFinite(y)) args.push(String(Math.round(x)), String(Math.round(y)));
+
+  const t0 = Date.now();
+  appendLog({ type: 'native:start', label: 'onshot', args: args });
+  return new Promise((resolve) => {
+    let settled = false;
+    let stderr = '';
+    let spawnError = null;
+    let proc;
+    try {
+      proc = spawn(POWERSHELL_PATH, [
         '-NoProfile',
         '-NonInteractive',
         '-ExecutionPolicy', 'Bypass',
         '-WindowStyle', 'Hidden',
         '-File', SCRIPT_PATH
-      ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      ].concat(args), { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     } catch (err) {
-      updateState('failed', 'spawn-error', err && err.message ? err.message : String(err));
+      spawnError = (err && err.message) ? err.message : String(err);
+      appendLog({ type: 'native:end', label: 'onshot', ok: false, reason: 'spawn-error', spawnError: spawnError });
       resolve(false);
       return;
     }
-
-    child = proc;
-    childReady = false;
-    runtime.pid = proc.pid || 0;
-    updateState('starting', '', '');
-
-    startTimer = setTimeout(() => {
-      // 启动超时只让本次等待失败，不终止进程；之后 ready 仍然生效。
-      if (child === proc) updateState('failed', 'start-timeout');
-      settleStart(false);
-    }, START_TIMEOUT_MS);
-
-    proc.stdout.setEncoding('utf8');
-    proc.stdout.on('data', (chunk) => {
-      buffer += chunk;
-      let index;
-      while ((index = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, index).trim();
-        buffer = buffer.slice(index + 1);
-        if (!line) continue;
-
-        if (line === 'ready') {
-          if (child === proc) {
-            childReady = true;
-            runtime.pid = proc.pid || runtime.pid;
-            updateState('ready', '', '');
-          }
-          settleStart(child === proc);
-        } else if (line === 'ok' || line === 'err') {
-          if (child === proc && pendingResolve) {
-            resolvePending(line === 'ok');
-          }
-        }
-      }
-    });
-
-    // 保存 stderr 摘要，便于在设置区看到具体失败原因
-    proc.stderr.setEncoding('utf8');
-    proc.stderr.on('data', (chunk) => {
-      const text = String(chunk == null ? '' : chunk).trim();
-      if (!text) return;
-      runtime.lastError = truncate(text, 300);
-      console.error('[native-click] stderr: ' + text);
-    });
-
-    proc.on('error', (err) => {
-      const wasCurrent = child === proc;
-      if (wasCurrent) {
-        child = null;
-        childReady = false;
-      }
-      resolvePending(false);
-      if (wasCurrent) {
-        runtime.pid = 0;
-        updateState('failed', 'spawn-error', err && err.message ? err.message : String(err));
-      }
-      settleStart(false);
-    });
-
-    proc.on('exit', (code, signal) => {
-      const wasCurrent = child === proc;
-      if (wasCurrent) {
-        child = null;
-        childReady = false;
-        runtime.pid = 0;
-      }
-      resolvePending(false);
-      if (wasCurrent && !proc.__tapkeyStopping) {
-        updateState(
-          'failed',
-          'exited',
-          '辅助进程已退出（code=' + (code == null ? 'null' : code) +
-            (signal ? ', signal=' + signal : '') + '）'
-        );
-      }
-      settleStart(false);
-    });
-  });
-
-  starting = startPromise;
-  const clearStarting = () => {
-    if (starting === startPromise) starting = null;
-  };
-  startPromise.then(clearStarting, clearStarting);
-  return startPromise;
-}
-
-function ensureStarted() {
-  if (disposed) return Promise.resolve(false);
-  if (!HAS_SPAWN || !IS_WINDOWS) return Promise.resolve(false);
-  if (isChildAlive() && childReady) return Promise.resolve(true);
-
-  if (runtime.state === 'failed') {
-    const elapsed = Date.now() - (runtime.failedAt || 0);
-    if (elapsed < FAIL_RETRY_MS) return Promise.resolve(false);
-    // 超过重试间隔：清理残留进程后重新启动
-    if (isChildAlive()) terminateChild(false);
-    updateState('not-started', '', '');
-  }
-
-  return startProcess().then((ok) => !!ok && isChildAlive() && childReady);
-}
-
-function waitForReady(timeoutMs) {
-  if (isChildAlive() && childReady) return Promise.resolve(true);
-
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer = null;
-
-    const finish = (value) => {
+    const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
-      resolve(!!value);
-    };
-
-    timer = setTimeout(() => finish(false), timeoutMs);
-    ensureStarted().then(
-      (ok) => finish(!!ok && isChildAlive() && childReady),
-      () => finish(false)
-    );
-  });
-}
-
-function sendCommand(action) {
-  return new Promise((resolve) => {
-    if (!isChildAlive() || !childReady) {
-      resolve(false);
-      return;
-    }
-
-    const proc = child;
-    let settled = false;
-    let timer = null;
-
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (pendingResolve === finish) pendingResolve = null;
-      resolve(value);
-    };
-
-    pendingResolve = finish;
-    timer = setTimeout(() => {
-      // 命令超时：终止进程，下次点击可重新启动
-      updateState('not-started', '', '');
-      if (child === proc) terminateChild(false);
-      finish(false);
-    }, COMMAND_TIMEOUT_MS);
-
-    try {
-      proc.stdin.write(action + '\n');
-    } catch (err) {
-      updateState('not-started', '', '');
-      if (child === proc) terminateChild(false);
-      finish(false);
-    }
-  });
-}
-
-function performNativeClick(action) {
-  return waitForReady(CLICK_WAIT_MS).then((ready) => (ready ? sendCommand(action) : false));
-}
-
-// 每次点击启动一次小 exe：启动快（约 100~300ms），失败时由调用方回退到 PowerShell。
-// 传入 x/y 时由 exe 内部先 SetCursorPos 再点击，页面不再需要移动后等待。
-function clickViaExe(action, x, y) {
-  return new Promise((resolve) => {
-    if (!HAS_SPAWN || !EXE_PATH) {
-      resolve(false);
-      return;
-    }
-
-    const args = [action];
-    if (isFinite(x) && isFinite(y)) {
-      args.push(String(Math.round(x)), String(Math.round(y)));
-    }
-
-    let settled = false;
-    let timer = null;
-    let proc = null;
-
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolve(!!value);
-    };
-
-    try {
-      proc = spawn(EXE_PATH, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    } catch (err) {
-      finish(false);
-      return;
-    }
-
-    timer = setTimeout(() => {
       try { proc.kill(); } catch (err) { /* ignore */ }
-      finish(false);
-    }, EXE_TIMEOUT_MS);
-
-    if (proc.stderr) {
-      proc.stderr.setEncoding('utf8');
-      proc.stderr.on('data', (chunk) => {
-        const text = String(chunk == null ? '' : chunk).trim();
-        if (text) runtime.lastError = truncate(text, 300);
-      });
-    }
-
+      appendLog({ type: 'native:end', label: 'onshot', ok: false, reason: 'timeout', durationMs: Date.now() - t0 });
+      resolve(false);
+    }, ONSHOT_TIMEOUT_MS);
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (chunk) => { stderr += String(chunk == null ? '' : chunk); });
     proc.on('close', (code) => {
-      finish(code === 0);
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      appendLog({ type: 'native:end', label: 'onshot', ok: code === 0, exitCode: code, stderr: stderr.slice(-300), durationMs: Date.now() - t0 });
+      resolve(code === 0);
     });
-
     proc.on('error', (err) => {
-      if (err && err.message) runtime.lastError = truncate(err.message, 300);
-      finish(false);
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      appendLog({ type: 'native:end', label: 'onshot', ok: false, reason: 'error', err: String((err && err.message) || err) });
+      resolve(false);
     });
   });
 }
 
-function clickByBestChannel(action) {
-  if (!hasExe()) return performNativeClick(action);
-  return clickViaExe(action).then((ok) => (ok ? true : performNativeClick(action)));
+function isValidAction(action) {
+  return action === 'left' || action === 'right' || action === 'double';
 }
 
-function clickAtCursor(action) {
-  if (disposed || !IS_WINDOWS) return Promise.resolve(false);
-  if (action !== 'left' && action !== 'right' && action !== 'double') {
-    return Promise.resolve(false);
-  }
-
-  // 串行执行，避免多条命令的输出错配；exe 优先，失败时回退到 PowerShell
-  const run = queue.then(() => clickByBestChannel(action));
-  queue = run.then(
-    () => { /* ignore */ },
-    () => { /* ignore */ }
-  );
-  return run;
-}
-
-// 由 exe 在内部完成「移动到 x/y + 点击」；exe 不可用时返回 false，
-// 由页面先移动指针再调用 clickAtCursor 回退，避免点击落点错误。
+// 移动光标到 (x, y)（物理像素，由原生脚本 SetCursorPos 完成）并点击。
+// 优先走常驻服务（亚秒级），失败重启一次，再回退到一次性 spawn。
 function clickAtPoint(action, x, y) {
-  if (disposed || !IS_WINDOWS) return Promise.resolve(false);
-  if (action !== 'left' && action !== 'right' && action !== 'double') {
-    return Promise.resolve(false);
-  }
-  if (!hasExe()) return Promise.resolve(false);
-
-  const run = queue.then(() => clickViaExe(action, x, y));
-  queue = run.then(
-    () => { /* ignore */ },
-    () => { /* ignore */ }
-  );
+  if (!isValidAction(action)) return Promise.resolve(false);
+  const run = queue.then(async () => {
+    const ready = await startServer();
+    if (ready && serverReady && serverProc) {
+      const ok = await sendCommand(action, x, y);
+      if (ok) return true;
+      stopServer();
+      const ready2 = await startServer();
+      if (ready2 && serverReady && serverProc) return sendCommand(action, x, y);
+    }
+    return runOneshot(action, x, y);
+  });
+  queue = run.then(() => {}, () => {});
   return run;
 }
 
-function nativeClickStatus() {
-  return {
-    platform: process.platform,
-    hasSpawn: HAS_SPAWN,
-    mode: hasExe() ? 'fast' : (HAS_SPAWN && IS_WINDOWS ? 'powershell' : 'none'),
-    exePath: EXE_PATH,
-    state: runtime.state,
-    reason: runtime.reason,
-    lastError: runtime.lastError,
-    scriptPath: SCRIPT_PATH,
-    pid: runtime.pid,
-    readyAt: runtime.readyAt
-  };
+// 仅在“当前光标位置”点击（不做移动），走一次性 spawn。
+function clickAtCursor(action) {
+  if (!isValidAction(action)) return Promise.resolve(false);
+  return runOneshot(action, null, null);
 }
 
-function resetNativeClick() {
-  disposed = false;
-  starting = null;
-  terminateChild(true);
-  runtime.pid = 0;
-  updateState('not-started', '', '');
-  try {
-    // 重置时重启 PowerShell 回退通道（exe 通道不受影响）
-    startProcess().then(
-      () => { /* ignore */ },
-      () => { /* ignore */ }
-    );
-  } catch (err) {
-    updateState('failed', 'spawn-error', err && err.message ? err.message : String(err));
-  }
-  return nativeClickStatus();
+// 前端按开关决定：开启则预热常驻服务，关闭则停止并回收
+function setNativeClickEnabled(on) {
+  if (on) { startServer(); } else { stopServer(); }
+  return logPath();
 }
 
-function shutdown(graceful) {
-  disposed = true;
-  terminateChild(graceful);
-}
-
-const servicesApi = {
+// 独立命名空间暴露，避免覆盖其它桥接（取点窗口使用 tapkeyPicker）
+const tapkeyApi = {
   clickAtPoint: clickAtPoint,
   clickAtCursor: clickAtCursor,
-  nativeClickStatus: nativeClickStatus,
-  resetNativeClick: resetNativeClick
+  setNativeClickEnabled: setNativeClickEnabled,
+  log: appendLog,
+  logPath: logPath,
+  logDir: logDir,
+  clearLog: clearLog
 };
 
-// uTools 文档推荐直接挂到 window.services；若运行环境开启了上下文隔离，
-// 再尝试用 contextBridge 暴露一份，保证页面能访问到。
-window.services = Object.assign(window.services || {}, servicesApi);
 try {
-  const electron = require('electron');
-  if (electron.contextBridge && typeof electron.contextBridge.exposeInMainWorld === 'function') {
-    electron.contextBridge.exposeInMainWorld('services', servicesApi);
-  }
-} catch (err) { /* 上下文隔离关闭或已暴露，忽略 */ }
-
-if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('beforeunload', () => {
-    shutdown(true);
-  });
-}
-
-try {
-  if (typeof process !== 'undefined' && typeof process.on === 'function') {
-    process.on('exit', () => {
-      shutdown(false);
-    });
+  if (contextBridge && typeof contextBridge.exposeInMainWorld === 'function') {
+    contextBridge.exposeInMainWorld('tapkey', tapkeyApi);
   }
 } catch (err) { /* ignore */ }
+try {
+  if (typeof window !== 'undefined' && !window.tapkey) window.tapkey = tapkeyApi;
+} catch (err) { /* 上下文隔离关闭时直接挂在共享 window 上 */ }
 
-// exe 优先，回退到 PowerShell 时才在首次点击中按需启动 PowerShell，避免常驻进程开销
+// 卸载/退出时回收常驻进程
+try {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', () => { stopServer(); });
+  }
+} catch (err) { /* ignore */ }
+try {
+  if (typeof process !== 'undefined' && typeof process.on === 'function') {
+    process.on('exit', () => { stopServer(); });
+  }
+} catch (err) { /* ignore */ }

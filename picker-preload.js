@@ -8,8 +8,8 @@ ipcRenderer.on('tapkey:pick-init', (event, data) => {
   window.dispatchEvent(new CustomEvent('tapkey-picker-init', { detail: data }));
 });
 
-// 页面通过 window.services 回传取点结果，避免依赖自定义窗口页面中的 utools 全局对象
-window.services = {
+// 取点窗口回传结果：用独立命名空间 tapkeyPicker，避免覆盖全局 window.services
+const pickerApi = {
   pick: (data) => {
     utools.sendToParent('tapkey:pick', data);
   },
@@ -17,3 +17,14 @@ window.services = {
     utools.sendToParent('tapkey:pick-cancel', data);
   }
 };
+
+try {
+  const { contextBridge } = require('electron');
+  if (contextBridge && typeof contextBridge.exposeInMainWorld === 'function') {
+    contextBridge.exposeInMainWorld('tapkeyPicker', pickerApi);
+  } else {
+    window.tapkeyPicker = pickerApi;
+  }
+} catch (err) {
+  window.tapkeyPicker = pickerApi;
+}

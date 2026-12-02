@@ -30,7 +30,6 @@ $packageFiles = @(
     'picker.html',
     'picker-preload.js',
     'logo.png',
-    'native-click.exe',
     'native-click.ps1'
 )
 

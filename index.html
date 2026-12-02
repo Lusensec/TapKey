@@ -43,6 +43,18 @@
     font-weight: 700;
   }
   h1 { margin: 0; font-size: 18px; letter-spacing: 0.5px; }
+  .version-badge {
+    margin-left: 6px;
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+    font-family: Consolas, "Courier New", monospace;
+    vertical-align: middle;
+  }
   .sub { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
   .count {
     margin-left: auto;
@@ -66,10 +78,6 @@
   .setting-row + .setting-row { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
   .setting-title { font-weight: 600; }
   .setting-desc { margin-top: 2px; color: var(--muted); font-size: 12px; }
-  .native-status { margin-left: auto; font-size: 12px; white-space: nowrap; color: var(--muted); }
-  .native-status.is-ready { color: #5fd38d; }
-  .native-status.is-starting { color: #ffcf8a; }
-  .native-status.is-failed { color: #ff8d8d; }
   .btn.small { padding: 6px 10px; font-size: 12px; }
 
   .switch {
@@ -289,7 +297,7 @@
     <div class="title-row">
       <div class="logo-mark">⌖</div>
       <div>
-        <h1>TapKey</h1>
+        <h1>TapKey <span class="version-badge" id="versionBadge">v…</span></h1>
         <p class="sub">点击点位管理 · 为每个点位绑定 uTools 全局快捷键</p>
       </div>
       <div class="count" id="count">0 个点位</div>
@@ -319,11 +327,23 @@
     </div>
     <div class="setting-row">
       <div>
-        <div class="setting-title">原生点击状态</div>
-        <div class="setting-desc">默认使用快速原生点击器（内部完成移动与点击，约 0.1 秒）；点击器缺失时自动回退到 PowerShell 辅助。</div>
+        <div class="setting-title">原生精确点击（默认开启）</div>
+        <div class="setting-desc">用随包的 PowerShell 脚本 native-click.ps1 在光标处点击（落点精确；常驻服务预热后亚秒级，首次约 3 秒）。个别机器 uTools 内置点击落点会偏移，请保持开启。关闭则改用 uTools 内置点击。</div>
       </div>
-      <span class="native-status" id="nativeStatus">检测中…</span>
-      <button type="button" class="btn small" id="nativeRetryBtn">重新检测</button>
+      <label class="switch">
+        <input type="checkbox" id="nativeClick">
+        <span class="track"></span>
+      </label>
+    </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-title">诊断日志</div>
+        <div class="setting-desc" id="logPathDesc">记录快捷键触发、指针移动与点击过程；排障时请把日志文件发回分析。</div>
+      </div>
+      <div class="delay-field">
+        <button type="button" class="btn small" id="logOpenBtn">打开</button>
+        <button type="button" class="btn small" id="logClearBtn">清空</button>
+      </div>
     </div>
   </section>
 
@@ -350,7 +370,8 @@
     <p>· 添加点位后，在 uTools「全局快捷键」设置中为「点击点位：名称」绑定快捷键。</p>
     <p>· 重命名会改变指令名，已绑定的快捷键可能失效，需要重新设置。</p>
     <p>· 快捷键触发时不显示主界面，直接点击目标位置；测试点击会隐藏主界面后执行。</p>
-    <p>· 默认使用 Windows 原生快速点击器（移动与点击一次完成，约 0.1 秒）；可在上方设置「快捷键触发后延时」（0–2000ms）。</p>
+    <p>· 默认用 uTools 模拟鼠标点击（移动指针后约 150ms 再按下）；个别机器落点偏移时，可在上方开启「原生精确点击」。</p>
+    <p>· 可在上方设置「快捷键触发后延时」（0–2000ms）。</p>
   </section>
 </div>
 <div class="toast" id="toast"></div>
@@ -360,6 +381,7 @@
   'use strict';
 
   var STORAGE_KEY = 'tapkey.settings.v1';
+  var VERSION = '1.0.2';
   var POINT_CODE_PREFIX = 'tapkey-point-';
   var CMD_PREFIX = '点击点位：';
   var NAME_MAX = 60;
@@ -369,7 +391,7 @@
     { value: 'double', label: '左键双击' }
   ];
 
-  var settings = { restoreCursor: false, clickDelay: 0, points: [] };
+  var settings = { restoreCursor: false, clickDelay: 0, nativeClick: true, points: [] };
   var pickerBusy = false;
   var pendingPickEditId = null;
   var pickerWindow = null;
@@ -383,17 +405,10 @@
   var countEl = document.getElementById('count');
   var restoreEl = document.getElementById('restoreCursor');
   var clickDelayEl = document.getElementById('clickDelay');
+  var nativeClickEl = document.getElementById('nativeClick');
+  var logPathDescEl = document.getElementById('logPathDesc');
+  var versionBadgeEl = document.getElementById('versionBadge');
   var toastEl = document.getElementById('toast');
-  var nativeStatusEl = document.getElementById('nativeStatus');
-  var nativeRetryBtn = document.getElementById('nativeRetryBtn');
-
-  var NATIVE_REASON_TEXT = {
-    'no-spawn': '无法加载 child_process',
-    'script-missing': '找不到 native-click.ps1',
-    'spawn-error': 'PowerShell 启动失败',
-    'exited': '辅助进程已退出',
-    'start-timeout': '启动超时'
-  };
 
   /* ---------------- 基础工具 ---------------- */
 
@@ -420,67 +435,31 @@
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
-  /* ---------------- 原生点击状态 ---------------- */
-
-  function nativeStatusInfo() {
-    var services = window.services;
-    if (!services || typeof services.nativeClickStatus !== 'function') return null;
-    try { return services.nativeClickStatus(); } catch (err) { return null; }
+  function logTap(entry) {
+    try {
+      if (window.tapkey && typeof window.tapkey.log === 'function') window.tapkey.log(entry);
+    } catch (err) { /* 日志不可用不影响功能 */ }
   }
 
-  function nativeStatusText(info) {
-    if (!info) return 'preload 未加载，请完全退出并重启 uTools';
-    if (info.mode === 'fast') return '就绪（快速）';
-    if (info.mode === 'powershell') {
-      if (info.state === 'starting') return '启动中（回退模式）';
-      if (info.state === 'ready') return '就绪（回退模式）';
-      if (info.state === 'failed') {
-        var psReason = NATIVE_REASON_TEXT[info.reason] || info.reason || '未知原因';
-        return '失败（' + psReason + '）';
+  function refreshLogPath() {
+    if (!logPathDescEl) return;
+    var p = '';
+    try {
+      if (window.tapkey && typeof window.tapkey.logPath === 'function') p = window.tapkey.logPath() || '';
+    } catch (err) { p = ''; }
+    logPathDescEl.textContent = p
+      ? '日志：' + p + '（排障时请把该文件发回分析）'
+      : '记录快捷键触发、指针移动与点击过程；排障时请把日志文件发回分析。';
+    logPathDescEl.title = p || '';
+  }
+
+  // 按开关预热/停止常驻原生点击服务
+  function syncNativeServer() {
+    try {
+      if (window.tapkey && typeof window.tapkey.setNativeClickEnabled === 'function') {
+        window.tapkey.setNativeClickEnabled(settings.nativeClick === true);
       }
-      if (info.state === 'not-started') return '待启动（回退模式）';
-      return '未知状态';
-    }
-    if (info.state === 'not-started') return '未启动';
-    if (info.state === 'starting') return '启动中（首次可能较慢）';
-    if (info.state === 'ready') return '就绪';
-    if (info.state === 'failed') {
-      var reason = NATIVE_REASON_TEXT[info.reason] || info.reason || '未知原因';
-      return '失败（' + reason + '）';
-    }
-    return '未知状态';
-  }
-
-  function nativeFailureReason() {
-    var info = nativeStatusInfo();
-    if (!info) return 'preload 未加载';
-    if (info.mode === 'fast') return '点击器无响应';
-    if (info.mode === 'powershell' && info.state === 'starting') return '回退模式正在启动';
-    if (info.reason) return NATIVE_REASON_TEXT[info.reason] || info.reason;
-    if (info.state === 'starting') return 'PowerShell 正在启动';
-    if (info.state === 'ready') return '点击命令无响应';
-    return '辅助进程未启动';
-  }
-
-  function refreshNativeStatus() {
-    if (!nativeStatusEl) return;
-    var info = nativeStatusInfo();
-    var cls = 'native-status';
-    if (!info) cls += ' is-failed';
-    else if (info.mode === 'fast') cls += ' is-ready';
-    else if (info.mode === 'powershell') {
-      if (info.state === 'ready') cls += ' is-ready';
-      else if (info.state === 'starting') cls += ' is-starting';
-      else if (info.state === 'failed') cls += ' is-failed';
-      else cls += ' is-idle';
-    }
-    else if (info.state === 'ready') cls += ' is-ready';
-    else if (info.state === 'starting') cls += ' is-starting';
-    else if (info.state === 'failed') cls += ' is-failed';
-    else cls += ' is-idle';
-    nativeStatusEl.className = cls;
-    nativeStatusEl.textContent = nativeStatusText(info);
-    nativeStatusEl.title = info && info.lastError ? info.lastError : '';
+    } catch (err) { /* 忽略 */ }
   }
 
   function isMainWindow() {
@@ -544,10 +523,12 @@
       try { raw = JSON.parse(raw); } catch (err) { raw = null; }
     }
 
-    var loaded = { restoreCursor: false, clickDelay: 0, points: [] };
+    var loaded = { restoreCursor: false, clickDelay: 0, nativeClick: true, points: [] };
     if (!raw || typeof raw !== 'object') return loaded;
 
     loaded.restoreCursor = raw.restoreCursor === true;
+    // 旧配置没有该字段时保持默认开启（true）；只有显式设了才跟随
+    loaded.nativeClick = (raw.nativeClick === undefined || raw.nativeClick === null) ? true : (raw.nativeClick === true);
 
     var rawDelay = Number(raw.clickDelay);
     if (!isFinite(rawDelay)) rawDelay = 0;
@@ -728,8 +709,11 @@
   }
 
   function render() {
+    if (versionBadgeEl) versionBadgeEl.textContent = 'v' + VERSION;
     restoreEl.checked = settings.restoreCursor === true;
     if (clickDelayEl) clickDelayEl.value = String(settings.clickDelay);
+    if (nativeClickEl) nativeClickEl.checked = settings.nativeClick === true;
+    refreshLogPath();
     countEl.textContent = settings.points.length + ' 个点位';
 
     listEl.innerHTML = '';
@@ -743,7 +727,6 @@
       });
     }
     refreshHotkeys();
-    refreshNativeStatus();
   }
 
   /* ---------------- 点位操作 ---------------- */
@@ -868,14 +851,6 @@
     return { x: Math.round(point.x), y: Math.round(point.y) };
   }
 
-  var nativeFallbackNotified = false;
-
-  function notifyNativeFallback() {
-    if (nativeFallbackNotified) return;
-    nativeFallbackNotified = true;
-    notify('原生点击不可用（' + nativeFailureReason() + '），已回退到 uTools 点击');
-  }
-
   function utoolsClick(action, physical) {
     if (action === 'right') {
       if (typeof utools.simulateMouseRightClick !== 'function') return false;
@@ -890,7 +865,7 @@
     return true;
   }
 
-  async function performClick(point, restoreCursor, clickDelay) {
+  async function performClick(point, restoreCursor, clickDelay, nativeClick) {
     if (!point) return false;
 
     var action = point.action === 'right' ? 'right' : (point.action === 'double' ? 'double' : 'left');
@@ -905,43 +880,77 @@
     var physical = toPhysical(dip);
     var hasMove = typeof utools.simulateMouseMove === 'function';
 
+    // 记录：目标 DIP、换算出的物理坐标、DIP->物理 往返自检、移动前光标位置
+    var preCursor = null;
+    try { preCursor = utools.getCursorScreenPoint(); } catch (err) { preCursor = null; }
+    var physBackDip = null;
+    if (typeof utools.screenToDipPoint === 'function') {
+      try { physBackDip = utools.screenToDipPoint(physical); } catch (err) { physBackDip = null; }
+    }
+    logTap({
+      type: 'click:start',
+      pointId: point.id,
+      name: point.name,
+      action: action,
+      nativeClick: !!nativeClick,
+      dip: dip,
+      physical: physical,
+      dipToPhysicalRoundTrip: physBackDip,
+      preCursorDip: preCursor
+    });
+
+    var t0 = Date.now();
+    var clicked = false;
+    var usedPath = nativeClick ? 'native' : 'utools';
     try {
-      var clicked = false;
-
-      // 首选：由 exe 在内部完成「移动到目标 + 点击」，无需页面等待坐标生效
-      try {
-        if (window.services && typeof window.services.clickAtPoint === 'function') {
-          clicked = (await window.services.clickAtPoint(action, physical.x, physical.y)) === true;
-        }
-      } catch (err) {
-        clicked = false;
-      }
-
-      if (!clicked) {
-        // 回退：页面先移动指针并等待系统应用坐标，再让原生通道在当前位置点击
-        if (hasMove) {
-          utools.simulateMouseMove(physical.x, physical.y);
-          await delay(150);
-        }
+      // 可选：开启原生精确点击时，由 PowerShell 脚本原生移动（SetCursorPos）并点击，
+      // 不依赖 uTools 的 simulateMouseMove，从而避免其落点偏移。
+      if (nativeClick) {
         try {
-          if (window.services && typeof window.services.clickAtCursor === 'function') {
-            clicked = (await window.services.clickAtCursor(action)) === true;
+          if (window.tapkey && typeof window.tapkey.clickAtPoint === 'function') {
+            clicked = (await window.tapkey.clickAtPoint(action, physical.x, physical.y)) === true;
           }
         } catch (err) {
           clicked = false;
         }
+        if (!clicked) usedPath = 'native-failed';
       }
-      refreshNativeStatus();
 
+      // 未开启原生、或原生失败时：uTools 移动 + 内置点击（个别机器可能落点偏移）
       if (!clicked) {
-        // 原生点击不可用：回退到 uTools 模拟点击（物理坐标），只提示一次
-        notifyNativeFallback();
+        usedPath = nativeClick ? 'native-failed-fallback-utools' : 'utools';
+        if (hasMove) {
+          utools.simulateMouseMove(physical.x, physical.y);
+          await delay(150);
+        }
         clicked = utoolsClick(action, physical);
       }
-      if (!clicked) return false;
+
+      if (!clicked) {
+        logTap({ type: 'click:end', pointId: point.id, result: 'failed', usedPath: usedPath, elapsedMs: Date.now() - t0 });
+        notify('点击失败，请检查点位坐标');
+        return false;
+      }
     } catch (err) {
+      logTap({ type: 'click:error', pointId: point.id, error: String(err) });
       return false;
     }
+
+    // 读回点击后光标位置（DIP），计算相对目标点位的偏移量（排障关键数据）
+    var postCursor = null;
+    try { postCursor = utools.getCursorScreenPoint(); } catch (err) { postCursor = null; }
+    var offsetDip = postCursor ? { dx: Math.round(postCursor.x - point.x), dy: Math.round(postCursor.y - point.y) } : null;
+    logTap({
+      type: 'click:end',
+      pointId: point.id,
+      name: point.name,
+      result: 'ok',
+      usedPath: usedPath,
+      targetDip: dip,
+      postCursorDip: postCursor,
+      offsetDip: offsetDip,
+      elapsedMs: Date.now() - t0
+    });
 
     if (restoreCursor && origin) {
       // 点击后再等待，确保点击事件已落地再复位指针
@@ -968,12 +977,13 @@
 
     testing = true;
     var ok = false;
+    logTap({ type: 'test-trigger', pointId: id, pointName: point.name, nativeClick: settings.nativeClick, clickDelay: settings.clickDelay, restoreCursor: settings.restoreCursor });
     try {
       if (isMainWindow()) {
         try { utools.hideMainWindow(false); } catch (err) { /* ignore */ }
         await delay(120);
       }
-      ok = await performClick(point, settings.restoreCursor, settings.clickDelay);
+      ok = await performClick(point, settings.restoreCursor, settings.clickDelay, settings.nativeClick);
       await delay(settings.restoreCursor ? 320 : 200);
       if (!ok) notify('点击失败，请检查点位坐标');
     } finally {
@@ -1188,13 +1198,14 @@
       return;
     }
 
+    logTap({ type: 'hotkey-trigger', pointId: id, pointName: point.name, nativeClick: fresh.nativeClick, clickDelay: fresh.clickDelay, restoreCursor: fresh.restoreCursor });
     (async function () {
       try {
         if (isMainWindow()) {
           try { utools.hideMainWindow(false); } catch (err) { /* ignore */ }
           await delay(120);
         }
-        var ok = await performClick(point, fresh.restoreCursor, fresh.clickDelay);
+        var ok = await performClick(point, fresh.restoreCursor, fresh.clickDelay, fresh.nativeClick);
         if (!ok) notify('TapKey：点击失败');
         await delay(fresh.restoreCursor ? 320 : 180);
       } finally {
@@ -1208,12 +1219,12 @@
   utools.onPluginReady(function () {
     settings = loadSettings();
     syncFeatures();
+    syncNativeServer();
   });
 
   utools.onPluginEnter(function (action) {
     var code = (action && action.code) || '';
     var from = (action && action.from) || 'main';
-    refreshNativeStatus();
 
     if (code === 'tapkey-manager') {
       settings = loadSettings();
@@ -1252,22 +1263,6 @@
 
   /* ---------------- 事件绑定 ---------------- */
 
-  nativeRetryBtn.addEventListener('click', function () {
-    var services = window.services;
-    if (!services || typeof services.resetNativeClick !== 'function') {
-      toast('preload 未加载，请完全退出并重启 uTools');
-      refreshNativeStatus();
-      return;
-    }
-    toast('正在重新检测原生点击…');
-    try {
-      services.resetNativeClick();
-    } catch (err) {
-      toast('重新检测失败，请完全退出并重启 uTools');
-    }
-    refreshNativeStatus();
-  });
-
   restoreEl.addEventListener('change', function () {
     settings.restoreCursor = restoreEl.checked === true;
     saveSettings();
@@ -1283,6 +1278,40 @@
       clickDelayEl.value = String(value);
       saveSettings();
       toast('已设置触发延时：' + value + ' ms');
+    });
+  }
+
+  if (nativeClickEl) {
+    nativeClickEl.addEventListener('change', function () {
+      settings.nativeClick = nativeClickEl.checked === true;
+      saveSettings();
+      syncNativeServer();
+      toast(settings.nativeClick ? '已开启原生精确点击（常驻服务，首次约 3 秒预热）' : '已关闭原生精确点击，使用 uTools 内置点击');
+    });
+  }
+
+  var logOpenBtn = document.getElementById('logOpenBtn');
+  if (logOpenBtn) {
+    logOpenBtn.addEventListener('click', function () {
+      var dir = '';
+      try { if (window.tapkey && typeof window.tapkey.logDir === 'function') dir = window.tapkey.logDir() || ''; } catch (err) { dir = ''; }
+      if (!dir) { toast('日志不可用'); return; }
+      (async function () {
+        var error = '';
+        try {
+          if (typeof utools.shellOpenPath === 'function') error = await utools.shellOpenPath(dir) || '';
+        } catch (err) { error = String(err); }
+        toast(error ? '无法打开日志目录：' + error : '已在资源管理器打开日志目录');
+      })();
+    });
+  }
+
+  var logClearBtn = document.getElementById('logClearBtn');
+  if (logClearBtn) {
+    logClearBtn.addEventListener('click', function () {
+      try { if (window.tapkey && typeof window.tapkey.clearLog === 'function') window.tapkey.clearLog(); } catch (err) { /* ignore */ }
+      logTap({ type: 'log-cleared' });
+      toast('日志已清空');
     });
   }
 
@@ -1323,8 +1352,6 @@
       event.target.blur();
     }
   });
-  refreshNativeStatus();
-  setInterval(refreshNativeStatus, 1000);
 })();
 </script>
 </body>
